@@ -1,3 +1,9 @@
+<img width="1392" height="991" alt="image" src="https://github.com/user-attachments/assets/8ccde8ad-9f4e-4ff0-a287-0d8526d1eb98" />
+<img width="1392" height="991" alt="image" src="https://github.com/user-attachments/assets/71e59cf8-f220-4802-910d-5ac3333edeaa" />
+<img width="1392" height="991" alt="image" src="https://github.com/user-attachments/assets/1694ae84-13fb-47d7-a29e-115aff7fd67e" />
+<img width="1392" height="991" alt="image" src="https://github.com/user-attachments/assets/aa18cdb0-2eb6-42ab-91f3-ae57c130dab1" />
+
+
 # DualPad Linux
 
 Aplicativo nativo para Linux, desenvolvido em Rust, para monitoramento e configuração de controles Sony DualShock 4 e DualSense.
