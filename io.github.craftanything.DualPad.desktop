@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DualPad
+Comment=Monitore e configure controles Sony no Linux
+Exec=dualpad-linux
+Icon=io.github.craftanything.DualPad
+Terminal=false
+Categories=Utility;Game;
+StartupNotify=true
