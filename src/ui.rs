@@ -1307,7 +1307,8 @@ impl ControlApp {
             {
                 self.save_tray_preferences();
                 if self.tray_preferences.start_with_system {
-                    if let Err(error) = tray::set_autostart(true, self.tray_preferences.start_minimized)
+                    if let Err(error) =
+                        tray::set_autostart(true, self.tray_preferences.start_minimized)
                     {
                         self.notice = i18n::dynamic_text(self.locale, &error);
                     }
