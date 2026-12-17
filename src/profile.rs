@@ -72,6 +72,24 @@ pub fn directory() -> Option<PathBuf> {
         .map(|dirs| dirs.config_dir().join("profiles"))
 }
 
+pub fn active_profile_path() -> Option<PathBuf> {
+    ProjectDirs::from("io", "CraftAnything", "DualPad")
+        .map(|dirs| dirs.config_dir().join("active-profile"))
+}
+
+pub fn load_active_name() -> Option<String> {
+    fs::read_to_string(active_profile_path()?).ok().map(|name| name.trim().to_string())
+}
+
+pub fn save_active_name(name: &str) {
+    if let Some(path) = active_profile_path() {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, name);
+    }
+}
+
 pub fn load_all() -> (Vec<Profile>, Vec<String>) {
     let Some(dir) = directory() else {
         return (

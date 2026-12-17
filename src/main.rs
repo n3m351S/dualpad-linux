@@ -101,6 +101,7 @@ fn main() -> eframe::Result<()> {
                 demo_mode_enabled,
                 demo_model,
                 tray_preferences,
+                start_minimized,
                 tray_path,
                 monitor_thread,
                 screenshot,

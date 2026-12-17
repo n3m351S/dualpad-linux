@@ -141,6 +141,7 @@ pub struct ControlApp {
     locale: Locale,
     locale_path: Option<PathBuf>,
     tray_preferences: TrayPreferences,
+    startup_hidden: bool,
     tray_path: Option<PathBuf>,
     tray: Option<TrayController>,
     monitor_thread: Option<std::thread::JoinHandle<()>>,
@@ -176,12 +177,21 @@ impl ControlApp {
         demo_mode_enabled: Arc<AtomicBool>,
         demo_model: Option<ControllerModel>,
         tray_preferences: TrayPreferences,
+        startup_hidden: bool,
         tray_path: Option<PathBuf>,
         monitor_thread: std::thread::JoinHandle<()>,
         screenshot: Option<PathBuf>,
         self_test: Option<PathBuf>,
     ) -> Self {
         let (profiles, load_errors) = profile::load_all();
+        let selected = profile::load_active_name()
+            .and_then(|name| profiles.iter().position(|profile| profile.name == name))
+            .unwrap_or(0);
+        if let Some(profile) = profiles.get(selected) {
+            if let Ok(mut active) = active_profile.write() {
+                *active = profile.clone();
+            }
+        }
         let locale_path = i18n::preference_path();
         let locale = locale_path
             .as_deref()
@@ -213,6 +223,7 @@ impl ControlApp {
             locale,
             locale_path,
             tray_preferences,
+            startup_hidden,
             tray_path,
             tray,
             monitor_thread: Some(monitor_thread),
@@ -224,7 +235,7 @@ impl ControlApp {
             pads: Vec::new(),
             monitor_status: "Aguardando dispositivos HID".into(),
             profiles,
-            selected: 0,
+            selected,
             page: Page::Home,
             io_path: String::new(),
             notice,
@@ -937,6 +948,7 @@ impl ControlApp {
                                 .clicked()
                             {
                                 self.selected = i;
+                                profile::save_active_name(&self.profiles[i].name);
                             }
                         }
                     });
@@ -957,6 +969,7 @@ impl ControlApp {
                     p.name = name;
                     self.profiles.push(p);
                     self.selected = self.profiles.len() - 1;
+                    profile::save_active_name(&self.profiles[self.selected].name);
                 }
                 if ui.button(i18n::text(locale, "profiles.save")).clicked() {
                     self.save_current();
@@ -981,6 +994,7 @@ impl ControlApp {
                         Ok(p) => {
                             self.profiles.push(p);
                             self.selected = self.profiles.len() - 1;
+                            profile::save_active_name(&self.profiles[self.selected].name);
                             self.notice = i18n::text(locale, "profiles.imported");
                         }
                         Err(e) => self.notice = i18n::dynamic_text(self.locale, &e),
@@ -1565,6 +1579,9 @@ impl eframe::App for ControlApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.tr("app.title")));
         self.frames += 1;
+        if self.frames == 1 && self.startup_hidden {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
 
         if let Some(tray) = self.tray.as_ref() {
             match tray.poll_action() {
