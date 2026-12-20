@@ -8,6 +8,8 @@ mod virtual_pad;
 use controller::ControllerModel;
 use eframe::egui;
 use std::{
+    fs::{self, File, OpenOptions},
+    os::fd::AsRawFd,
     path::PathBuf,
     sync::{atomic::AtomicBool, mpsc, Arc, RwLock},
 };
@@ -33,6 +35,20 @@ fn main() -> eframe::Result<()> {
             _ => {}
         }
     }
+
+    // Multiple app processes can each send their own lightbar color to the
+    // same controller, which looks like an animation even when Rainbow is off.
+    let _instance_lock = match acquire_instance_lock() {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            eprintln!("DualPad já está em execução; ignorando esta inicialização.");
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("DualPad: não foi possível garantir instância única: {error}");
+            return Ok(());
+        }
+    };
 
     let tray_path = tray::preference_path();
     let tray_preferences = tray_path
@@ -109,4 +125,25 @@ fn main() -> eframe::Result<()> {
             )))
         }),
     )
+}
+
+fn acquire_instance_lock() -> std::io::Result<Option<File>> {
+    let path = tray::preference_path()
+        .and_then(|path| path.parent().map(|parent| parent.join("dualpad.lock")))
+        .ok_or_else(|| std::io::Error::other("pasta de configuração indisponível"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = OpenOptions::new().create(true).read(true).write(true).open(path)?;
+    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if result == 0 {
+        Ok(Some(file))
+    } else {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            Ok(None)
+        } else {
+            Err(error)
+        }
+    }
 }

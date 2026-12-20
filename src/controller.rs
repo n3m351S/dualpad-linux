@@ -83,7 +83,6 @@ const DS4_USB_OUTPUT_REPORT_LEN: usize = 32;
 const DS4_USB_REPORT_ID_OFFSET: usize = 0;
 const DS4_USB_REPORT_ID: u8 = 0x05;
 const DS4_USB_FEATURES_OFFSET: usize = 1;
-// The original field's runtime value is unresolved; this USB candidate is local-only.
 const DS4_USB_OUTPUT_FEATURES: u8 = 0x07;
 const DS4_USB_FIXED_OFFSET: usize = 2;
 const DS4_USB_FIXED_VALUE: u8 = 0x04;
@@ -98,9 +97,9 @@ struct OpenPad {
     name: String,
     connection: String,
     state: PadState,
-    ds4_usb_output: bool,
-    ds4_non_usb_output: bool,
-    last_output_report: Option<[u8; DS4_USB_OUTPUT_REPORT_LEN]>,
+    output_transport: Option<ControllerTransport>,
+    last_output_report: Option<Vec<u8>>,
+    last_lightbar: [u8; 3],
 }
 
 #[derive(Clone, Debug, Default)]
@@ -168,8 +167,17 @@ pub fn start_monitor(
                                             _ => ControllerTransport::Other,
                                         };
                                         let connection = transport.label().to_string();
-                                        let ds4_usb_output = model == ControllerModel::DualShock4
-                                            && transport == ControllerTransport::Usb;
+                                        let output_transport = if model
+                                            == ControllerModel::DualShock4
+                                            && matches!(
+                                                transport,
+                                                ControllerTransport::Usb
+                                                    | ControllerTransport::Bluetooth
+                                            ) {
+                                            Some(transport)
+                                        } else {
+                                            None
+                                        };
                                         let mut pad = OpenPad {
                                             device,
                                             vendor,
@@ -184,23 +192,19 @@ pub fn start_monitor(
                                                 physical: true,
                                                 ..Default::default()
                                             },
-                                            ds4_usb_output,
-                                            ds4_non_usb_output: model
-                                                == ControllerModel::DualShock4
-                                                && transport != ControllerTransport::Usb,
+                                            output_transport,
                                             last_output_report: None,
+                                            last_lightbar: [80, 190, 255],
                                         };
-                                        if ds4_usb_output && may_send_hid_output(&pad.state) {
-                                            let stop_report = ds4_stop_report([80, 190, 255]);
-                                            match send_ds4_report(&pad.device, &stop_report) {
-                                                Ok(()) => {
-                                                    pad.last_output_report = Some(stop_report);
-                                                }
-                                                Err(error) => {
-                                                    output_error = format!(
-                                                        "Falha ao parar vibração ao conectar o controle: {error}"
-                                                    );
-                                                }
+                                        if output_transport.is_some()
+                                            && may_send_hid_output(&pad.state)
+                                        {
+                                            if let Err(error) =
+                                                write_ds4_output(&mut pad, [80, 190, 255], None)
+                                            {
+                                                output_error = format!(
+                                                    "Falha ao parar vibração ao conectar o controle: {error}"
+                                                );
                                             }
                                         }
                                         open.insert(path, pad);
@@ -220,19 +224,10 @@ pub fn start_monitor(
                             .collect();
                         for path in removed {
                             if let Some(pad) = open.get_mut(&path) {
-                                if pad.ds4_usb_output && may_send_hid_output(&pad.state) {
-                                    let lightbar = pad
-                                        .last_output_report
-                                        .map(|report| {
-                                            [
-                                                report[DS4_USB_LIGHTBAR_OFFSET],
-                                                report[DS4_USB_LIGHTBAR_OFFSET + 1],
-                                                report[DS4_USB_LIGHTBAR_OFFSET + 2],
-                                            ]
-                                        })
-                                        .unwrap_or([80, 190, 255]);
-                                    let stop_report = ds4_stop_report(lightbar);
-                                    if let Err(error) = send_ds4_report(&pad.device, &stop_report) {
+                                if pad.output_transport.is_some() && may_send_hid_output(&pad.state)
+                                {
+                                    let lightbar = pad.last_lightbar;
+                                    if let Err(error) = write_ds4_output(pad, lightbar, None) {
                                         output_error = format!(
                                             "Falha ao parar vibração ao desconectar o controle: {error}"
                                         );
@@ -292,45 +287,36 @@ pub fn start_monitor(
             if demo_enabled && !demo_was_enabled {
                 for pad in open
                     .values_mut()
-                    .filter(|pad| pad.ds4_usb_output && may_send_hid_output(&pad.state))
+                    .filter(|pad| pad.output_transport.is_some() && may_send_hid_output(&pad.state))
                 {
-                    let lightbar = pad
-                        .last_output_report
-                        .map(|report| [report[6], report[7], report[8]])
-                        .unwrap_or([80, 190, 255]);
-                    let stop_report = ds4_stop_report(lightbar);
-                    if let Err(error) = send_ds4_report(&pad.device, &stop_report) {
+                    let lightbar = pad.last_lightbar;
+                    if let Err(error) = write_ds4_output(pad, lightbar, None) {
                         output_error =
                             format!("Falha ao parar vibração antes do modo demonstração: {error}");
-                    } else {
-                        pad.last_output_report = Some(stop_report);
                     }
                 }
             }
             demo_was_enabled = demo_enabled;
             if !demo_enabled {
                 if let Ok(profile) = profile_snapshot.as_ref() {
-                    for pad in open
-                        .values_mut()
-                        .filter(|pad| pad.ds4_usb_output && may_send_hid_output(&pad.state))
-                    {
-                        let report = ds4_usb_output_report(profile, rumble_test_active);
-                        let report = if report[4] == 0 && report[5] == 0 {
-                            ds4_stop_report(profile.lightbar)
-                        } else {
-                            report
-                        };
-                        if pad.last_output_report.as_ref() != Some(&report) {
-                            match send_ds4_report(&pad.device, &report) {
-                                Ok(()) => {
-                                    pad.last_output_report = Some(report);
-                                    output_error.clear();
-                                }
-                                Err(error) => {
-                                    output_error = format!(
-                                        "Falha ao enviar vibração/barra de luz por USB: {error}"
-                                    );
-                                }
+                    let motors = if rumble_test_active {
+                        let usb = ds4_usb_output_report(profile, true);
+                        Some([
+                            usb[DS4_USB_SMALL_MOTOR_OFFSET],
+                            usb[DS4_USB_LARGE_MOTOR_OFFSET],
+                        ])
+                    } else {
+                        None
+                    };
+                    for pad in open.values_mut().filter(|pad| {
+                        pad.output_transport.is_some() && may_send_hid_output(&pad.state)
+                    }) {
+                        match write_ds4_output(pad, profile.lightbar, motors) {
+                            Ok(true) => output_error.clear(),
+                            Ok(false) => {}
+                            Err(error) => {
+                                output_error =
+                                    format!("Falha ao enviar vibração/barra de luz: {error}");
                             }
                         }
                     }
@@ -351,11 +337,6 @@ pub fn start_monitor(
             } else if virtual_pad.is_some() {
                 messages.push(
                     "Gamepad virtual uinput criado; compatibilidade com jogos não validada.".into(),
-                );
-            }
-            if open.values().any(|pad| pad.ds4_non_usb_output) {
-                messages.push(
-                    "Saída de vibração/luz implementada somente para DualShock 4 USB; Bluetooth requer protocolo de saída específico.".into(),
                 );
             }
             let status = messages.join(" · ");
@@ -412,18 +393,55 @@ fn may_send_hid_output(state: &PadState) -> bool {
     state.physical && state.model.is_some()
 }
 
-fn send_ds4_report(
-    device: &HidDevice,
-    report: &[u8; DS4_USB_OUTPUT_REPORT_LEN],
-) -> Result<(), String> {
-    let written = device.write(report).map_err(|error| error.to_string())?;
+// Bluetooth output reports include a CRC32 over the HIDP output prefix and
+// the report bytes. The prefix is included in the checksum only.
+fn ds4_bluetooth_report(usb: &[u8; DS4_USB_OUTPUT_REPORT_LEN]) -> [u8; 78] {
+    let mut report = [0u8; 78];
+    report[0] = 0x11;
+    report[1] = 0xC0;
+    report[2] = 0;
+    report[3..12].copy_from_slice(&usb[1..10]);
+    let mut crc = !0u32;
+    for byte in std::iter::once(0xA2).chain(report[..74].iter().copied()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    report[74..].copy_from_slice(&(!crc).to_le_bytes());
+    report
+}
+
+fn write_ds4_output(
+    pad: &mut OpenPad,
+    lightbar: [u8; 3],
+    motors: Option<[u8; 2]>,
+) -> Result<bool, String> {
+    let mut usb = ds4_stop_report(lightbar);
+    if let Some(motors) = motors {
+        usb[DS4_USB_SMALL_MOTOR_OFFSET..DS4_USB_SMALL_MOTOR_OFFSET + 2].copy_from_slice(&motors);
+    }
+    let report = match pad.output_transport {
+        Some(ControllerTransport::Usb) => usb.to_vec(),
+        Some(ControllerTransport::Bluetooth) => ds4_bluetooth_report(&usb).to_vec(),
+        _ => return Err("transporte DS4 sem suporte de saída".into()),
+    };
+    if pad.last_output_report.as_ref() == Some(&report) {
+        return Ok(false);
+    }
+    let written = pad
+        .device
+        .write(&report)
+        .map_err(|error| error.to_string())?;
     if written != report.len() {
         return Err(format!(
             "relatório HID incompleto: {written}/{} bytes",
             report.len()
         ));
     }
-    Ok(())
+    pad.last_lightbar = lightbar;
+    pad.last_output_report = Some(report);
+    Ok(true)
 }
 
 fn ds4_stop_report(lightbar: [u8; 3]) -> [u8; DS4_USB_OUTPUT_REPORT_LEN] {
@@ -439,23 +457,11 @@ fn ds4_stop_report(lightbar: [u8; 3]) -> [u8; DS4_USB_OUTPUT_REPORT_LEN] {
 fn stop_all_ds4_outputs(open: &mut HashMap<String, OpenPad>, final_lightbar: Option<[u8; 3]>) {
     for pad in open
         .values_mut()
-        .filter(|pad| pad.ds4_usb_output && may_send_hid_output(&pad.state))
+        .filter(|pad| pad.output_transport.is_some() && may_send_hid_output(&pad.state))
     {
-        let lightbar = final_lightbar.unwrap_or_else(|| {
-            pad.last_output_report
-                .map(|report| {
-                    [
-                        report[DS4_USB_LIGHTBAR_OFFSET],
-                        report[DS4_USB_LIGHTBAR_OFFSET + 1],
-                        report[DS4_USB_LIGHTBAR_OFFSET + 2],
-                    ]
-                })
-                .unwrap_or([80, 190, 255])
-        });
-        let stop_report = ds4_stop_report(lightbar);
-        match send_ds4_report(&pad.device, &stop_report) {
-            Ok(()) => pad.last_output_report = Some(stop_report),
-            Err(error) => eprintln!("Falha ao enviar parada HID no encerramento: {error}"),
+        let lightbar = final_lightbar.unwrap_or(pad.last_lightbar);
+        if let Err(error) = write_ds4_output(pad, lightbar, None) {
+            eprintln!("Falha ao enviar parada HID no encerramento: {error}");
         }
     }
 }
@@ -561,9 +567,9 @@ fn parse_report(
 #[cfg(test)]
 mod tests {
     use super::{
-        ds4_stop_report, ds4_usb_output_report, identify_controller, may_send_hid_output,
-        parse_report, ControllerModel, ControllerTransport, PadState, RumbleTestTimer,
-        HID_READ_TIMEOUT_MS, MONITOR_LOOP_IDLE_MS,
+        ds4_bluetooth_report, ds4_stop_report, ds4_usb_output_report, identify_controller,
+        may_send_hid_output, parse_report, ControllerModel, ControllerTransport, PadState,
+        RumbleTestTimer, HID_READ_TIMEOUT_MS, MONITOR_LOOP_IDLE_MS,
     };
     use crate::profile::Profile;
     use std::time::{Duration, Instant};
@@ -662,6 +668,28 @@ mod tests {
 
         assert_eq!(&report[..9], &[0x05, 0x07, 0x04, 0x00, 32, 128, 12, 34, 56]);
         assert!(report[9..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn ds4_bluetooth_report_contains_motors_rgb_and_crc() {
+        let profile = Profile {
+            rumble: 0.5,
+            rumble_large: 1.0,
+            rumble_small: 0.25,
+            lightbar: [12, 34, 56],
+            ..Profile::default()
+        };
+        let report = ds4_bluetooth_report(&ds4_usb_output_report(&profile, true));
+        assert_eq!(
+            &report[..12],
+            &[0x11, 0xc0, 0, 7, 4, 0, 32, 128, 12, 34, 56, 0]
+        );
+        assert!(report[12..74].iter().all(|byte| *byte == 0));
+        // Independently calculated with the standard CRC32 implementation.
+        assert_eq!(&report[74..], &0x2ff5_a16eu32.to_le_bytes());
+        let stop = ds4_bluetooth_report(&ds4_stop_report(profile.lightbar));
+        assert_eq!(&stop[6..11], &[0, 0, 12, 34, 56]);
+        assert_ne!(&stop[74..], &report[74..]);
     }
 
     #[test]

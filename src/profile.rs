@@ -1,6 +1,6 @@
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{fs, path::{Path, PathBuf}};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Profile {
@@ -15,6 +15,10 @@ pub struct Profile {
     #[serde(default = "default_motor_intensity")]
     pub rumble_small: f32,
     pub lightbar: [u8; 3],
+    #[serde(default)]
+    pub rainbow_enabled: bool,
+    #[serde(default = "default_rainbow_speed")]
+    pub rainbow_speed: f32,
     pub mappings: Vec<Mapping>,
 }
 
@@ -22,6 +26,10 @@ pub struct Profile {
 pub struct Mapping {
     pub control: String,
     pub action: String,
+}
+
+fn default_rainbow_speed() -> f32 {
+    0.15
 }
 
 fn default_motor_intensity() -> f32 {
@@ -40,6 +48,8 @@ impl Default for Profile {
             rumble_large: 1.0,
             rumble_small: 1.0,
             lightbar: [80, 190, 255],
+            rainbow_enabled: false,
+            rainbow_speed: default_rainbow_speed(),
             mappings: [
                 "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "L3", "R3",
                 "Options", "Share", "PS", "Touchpad",
@@ -135,7 +145,11 @@ pub fn load_all() -> (Vec<Profile>, Vec<String>) {
 pub fn save(profile: &Profile) -> Result<PathBuf, String> {
     let dir = directory()
         .ok_or_else(|| "Não foi possível localizar a pasta de configuração.".to_string())?;
-    fs::create_dir_all(&dir)
+    save_in(profile, &dir)
+}
+
+fn save_in(profile: &Profile, dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir)
         .map_err(|e| format!("Não foi possível criar a pasta de perfis: {e}"))?;
     let safe_name: String = profile
         .name
@@ -185,6 +199,53 @@ mod tests {
 
         assert_eq!(profile.rumble_large, 1.0);
         assert_eq!(profile.rumble_small, 1.0);
+        assert!(!profile.rainbow_enabled);
+        assert_eq!(profile.rainbow_speed, 0.15);
+    }
+
+    #[test]
+    fn lighting_settings_survive_json_round_trip() {
+        let original = Profile {
+            lightbar: [11, 22, 33],
+            rumble: 0.7,
+            rumble_small: 0.3,
+            rumble_large: 0.8,
+            rainbow_enabled: true,
+            rainbow_speed: 0.42,
+            ..Profile::default()
+        };
+        let json = serde_json::to_string_pretty(&original).unwrap();
+        let loaded: Profile = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.lightbar, original.lightbar);
+        assert_eq!(loaded.rumble, original.rumble);
+        assert_eq!(loaded.rumble_small, original.rumble_small);
+        assert_eq!(loaded.rumble_large, original.rumble_large);
+        assert_eq!(loaded.rainbow_enabled, original.rainbow_enabled);
+        assert_eq!(loaded.rainbow_speed, original.rainbow_speed);
+    }
+
+    #[test]
+    fn saved_profile_can_be_read_back_from_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "dualpad-profile-test-{}",
+            std::process::id()
+        ));
+        let profile = Profile {
+            name: "test".into(),
+            lightbar: [13, 42, 99],
+            rumble: 0.65,
+            rainbow_enabled: true,
+            rainbow_speed: 0.35,
+            ..Profile::default()
+        };
+        let path = super::save_in(&profile, &dir).unwrap();
+        let loaded = super::import(path.to_str().unwrap()).unwrap();
+        assert_eq!(loaded.lightbar, profile.lightbar);
+        assert_eq!(loaded.rumble, profile.rumble);
+        assert_eq!(loaded.rainbow_enabled, profile.rainbow_enabled);
+        assert_eq!(loaded.rainbow_speed, profile.rainbow_speed);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

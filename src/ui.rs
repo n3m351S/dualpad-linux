@@ -61,7 +61,6 @@ fn controller_presentation(
 
 const RAINBOW_SPEED_MIN: f32 = 0.02;
 const RAINBOW_SPEED_MAX: f32 = 1.0;
-const RAINBOW_SPEED_DEFAULT: f32 = 0.15;
 const RAINBOW_HUE_PERIOD_DEGREES: f32 = 360.0;
 const RAINBOW_HUE_SECTOR_DEGREES: f32 = 60.0;
 const RAINBOW_HSV_SATURATION: f32 = 1.0;
@@ -146,8 +145,7 @@ pub struct ControlApp {
     tray: Option<TrayController>,
     monitor_thread: Option<std::thread::JoinHandle<()>>,
     rumble_button_held: bool,
-    rainbow_enabled: bool,
-    rainbow_speed: f32,
+    rainbow_paused: bool,
     rainbow_animation: RainbowAnimation,
     rainbow_last_tick: Instant,
     pads: Vec<PadState>,
@@ -228,8 +226,7 @@ impl ControlApp {
             tray,
             monitor_thread: Some(monitor_thread),
             rumble_button_held: false,
-            rainbow_enabled: false,
-            rainbow_speed: RAINBOW_SPEED_DEFAULT,
+            rainbow_paused: false,
             rainbow_animation: RainbowAnimation::default(),
             rainbow_last_tick: Instant::now(),
             pads: Vec::new(),
@@ -391,6 +388,12 @@ impl ControlApp {
             });
     }
 
+    fn quit_application(&self, ctx: &egui::Context) {
+        self.rumble_test_requested.store(false, Ordering::Release);
+        self.shutdown_requested.store(true, Ordering::Release);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     fn draw_topbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("reference_navigation")
             .exact_height(74.0)
@@ -447,6 +450,9 @@ impl ControlApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.link(i18n::text(self.locale, "nav.about")).clicked() {
                             self.page = Page::About;
+                        }
+                        if ui.button(i18n::text(self.locale, "tray.quit")).clicked() {
+                            self.quit_application(ctx);
                         }
                     });
                 });
@@ -1081,6 +1087,10 @@ impl ControlApp {
                     .color(Color32::from_rgb(228, 177, 100)),
             );
         });
+        ui.add_space(10.0);
+        if ui.button(i18n::text(locale, "profiles.save")).clicked() {
+            self.save_current();
+        }
     }
 
     fn lighting_page(&mut self, ui: &mut egui::Ui) {
@@ -1097,28 +1107,35 @@ impl ControlApp {
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.checkbox(
-                    &mut self.rainbow_enabled,
+                let profile = self.current();
+                let changed = ui.checkbox(
+                    &mut profile.rainbow_enabled,
                     i18n::text(locale, "lighting.rainbow"),
-                );
+                ).changed();
                 ui.add_enabled(
-                    self.rainbow_enabled,
+                    profile.rainbow_enabled,
                     egui::Slider::new(
-                        &mut self.rainbow_speed,
+                        &mut profile.rainbow_speed,
                         RAINBOW_SPEED_MIN..=RAINBOW_SPEED_MAX,
                     )
                     .text(i18n::text(locale, "lighting.speed"))
                     .custom_formatter(|n, _| format!("{n:.2}")),
                 );
+                if changed {
+                    self.rainbow_paused = false;
+                }
             });
             ui.horizontal(|ui| {
                 ui.label(i18n::text(locale, "lighting.manual_color"));
                 for (i, name) in ["R", "G", "B"].iter().enumerate() {
                     ui.add(egui::Slider::new(&mut self.current().lightbar[i], 0..=255).text(*name));
                 }
+                let profile = self.current();
+                let manual = profile.lightbar;
+                let enabled = profile.rainbow_enabled;
                 let c = lightbar_output(
-                    self.current().lightbar,
-                    self.rainbow_enabled.then(|| self.rainbow_animation.color()),
+                    manual,
+                    enabled.then(|| self.rainbow_animation.color()),
                 );
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
                 ui.painter().circle_filled(
@@ -1178,8 +1195,11 @@ impl ControlApp {
                     egui::RichText::new(i18n::text(locale, "lighting.no_physical"))
                         .color(Color32::from_rgb(230, 174, 93)),
                 );
-            } else if pad.model == Some(ControllerModel::DualSense)
-                || pad.transport != Some(ControllerTransport::Usb)
+            } else if pad.model != Some(ControllerModel::DualShock4)
+                || !matches!(
+                    pad.transport,
+                    Some(ControllerTransport::Usb | ControllerTransport::Bluetooth)
+                )
             {
                 ui.label(
                     egui::RichText::new(i18n::text(locale, "lighting.output_limit"))
@@ -1497,6 +1517,7 @@ impl ControlApp {
     fn save_current(&mut self) {
         match profile::save(self.current()) {
             Ok(path) => {
+                profile::save_active_name(&self.current().name);
                 self.notice = i18n::interpolate(
                     self.locale,
                     "notice.profile_saved",
@@ -1591,9 +1612,7 @@ impl eframe::App for ControlApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 Some(TrayAction::Quit) => {
-                    self.rumble_test_requested.store(false, Ordering::Release);
-                    self.shutdown_requested.store(true, Ordering::Release);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.quit_application(ctx);
                 }
                 None => {}
             }
@@ -1618,7 +1637,9 @@ impl eframe::App for ControlApp {
         let was_connected = !self.pads.is_empty();
         apply_latest_snapshots(&self.receiver, &mut self.pads, &mut self.monitor_status);
         if rainbow_should_stop(was_connected, !self.pads.is_empty()) {
-            self.rainbow_enabled = false;
+            self.rainbow_paused = true;
+        } else if !was_connected && !self.pads.is_empty() {
+            self.rainbow_paused = false;
         }
         if self.rumble_button_held
             && !ctx.input(|input| input.pointer.button_down(egui::PointerButton::Primary))
@@ -1629,14 +1650,16 @@ impl eframe::App for ControlApp {
         let now = Instant::now();
         let elapsed = now.duration_since(self.rainbow_last_tick).as_secs_f32();
         self.rainbow_last_tick = now;
-        let rainbow_color =
-            self.rainbow_animation
-                .frame(self.rainbow_enabled, elapsed, self.rainbow_speed);
         let mut current_profile = self
             .profiles
             .get(self.selected)
             .cloned()
             .unwrap_or_default();
+        let rainbow_color = self.rainbow_animation.frame(
+            current_profile.rainbow_enabled && !self.rainbow_paused,
+            elapsed,
+            current_profile.rainbow_speed,
+        );
         current_profile.lightbar = lightbar_output(current_profile.lightbar, rainbow_color);
         match self.active_profile.write() {
             Ok(mut active) => *active = current_profile,

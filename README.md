@@ -30,7 +30,8 @@ Aplicativo nativo para Linux, desenvolvido em Rust, para monitoramento e configu
 - Bandeja do sistema: funcionamento corrigido e testado.
 - Steam e compatibilidade com jogos: ainda não validadas.
 - DualSense físico: ainda não validado.
-- Bluetooth e sensores: validação pendente.
+- DualShock 4 por Bluetooth: RGB e vibração confirmados em controle físico.
+- Sensores: validação pendente.
 
 ## Executar
 
